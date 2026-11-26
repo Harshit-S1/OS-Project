@@ -101,4 +101,10 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+
+  int alarm_interval;          // Ticks between alarms (0 = disabled)
+  uint64 alarm_handler;        // User-space address of handler function
+  int alarm_ticks;             // Ticks elapsed since last alarm
+  int alarm_active;            // 1 while executing alarm handler (prevents re-entry)
+  struct trapframe alarm_tf;   // Saved register state before entering handler
 };

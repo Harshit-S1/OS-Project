@@ -47,3 +47,6 @@ entry("sync");
 entry("sigalarm");
 entry("sigreturn");
 entry("symlink");
+
+entry("mmap");
+entry("munmap");

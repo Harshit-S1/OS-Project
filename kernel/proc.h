@@ -78,6 +78,18 @@ struct trapframe {
 
 enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 
+#define NVMA 16
+
+struct vma {
+  int used;
+  uint64 addr;      // Start virtual address (page-aligned)
+  uint64 len;       // Length of mapping in bytes
+  int prot;         // PROT_READ, PROT_WRITE, PROT_EXEC
+  int flags;        // MAP_SHARED or MAP_PRIVATE
+  struct file *f;   // Underlying open file
+  uint64 offset;    // Offset into file
+};
+
 // Per-process state
 struct proc {
   struct spinlock lock;
@@ -107,4 +119,6 @@ struct proc {
   int alarm_ticks;             // Ticks elapsed since last alarm
   int alarm_active;            // 1 while executing alarm handler (prevents re-entry)
   struct trapframe alarm_tf;   // Saved register state before entering handler
+
+  struct vma vmas[NVMA];
 };

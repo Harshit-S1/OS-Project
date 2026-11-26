@@ -3,6 +3,11 @@
 struct stat;
 
 // system calls
+typedef uint64 size_t;
+typedef uint64 off_t;
+
+void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t offset);
+int munmap(void *addr, size_t len);
 int fork(void);
 int exit(int) __attribute__((noreturn));
 int wait(int *);

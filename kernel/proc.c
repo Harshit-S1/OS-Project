@@ -132,6 +132,9 @@ found:
     return 0;
   }
 
+  for(int i = 0; i < NVMA; i++)
+  p->vmas[i].used = 0;
+
   p->alarm_interval = 0;
   p->alarm_handler = 0;
   p->alarm_ticks = 0;
@@ -294,6 +297,13 @@ kfork(void)
   for (i = 0; i < NOFILE; i++)
     if (p->ofile[i])
       np->ofile[i] = filedup(p->ofile[i]);
+
+  for(i = 0; i < NVMA; i++){
+    if(p->vmas[i].used){
+      np->vmas[i] = p->vmas[i];
+      filedup(np->vmas[i].f);
+    }
+  }
   np->cwd = idup(p->cwd);
 
   safestrcpy(np->name, p->name, sizeof(p->name));
@@ -338,6 +348,8 @@ kexit(int status)
 
   if (p == initproc)
     panic("init exiting");
+
+  vma_unmap_all(p);
 
   // Close all open files.
   for (int fd = 0; fd < NOFILE; fd++) {

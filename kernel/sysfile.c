@@ -15,6 +15,7 @@
 #include "sleeplock.h"
 #include "file.h"
 #include "fcntl.h"
+#include "memlayout.h"
 
 // Fetch the nth word-sized system call argument as a file descriptor
 // and return both the descriptor and the corresponding struct file.
@@ -577,5 +578,198 @@ sys_symlink(void)
 
   iunlockput(ip);
   end_op();
+  return 0;
+}
+
+static void
+vma_unmap_range(struct proc *p, struct vma *vma, uint64 start, uint64 len)
+{
+  uint64 end = PGROUNDUP(start + len);
+  for(uint64 va = start; va < end; va += PGSIZE){
+    pte_t *pte = walk(p->pagetable, va, 0);
+    if(pte == 0 || (*pte & PTE_V) == 0)
+      continue;
+
+    if((vma->flags & MAP_SHARED) && (vma->prot & PROT_WRITE)){
+      uint64 file_off = vma->offset + (va - vma->addr);
+      uint64 n = PGSIZE;
+      if(va + n > vma->addr + vma->len)
+        n = (vma->addr + vma->len) - va;
+
+      begin_op();
+      ilock(vma->f->ip);
+      if(file_off < vma->f->ip->size){
+        if(file_off + n > vma->f->ip->size)
+          n = vma->f->ip->size - file_off;
+        writei(vma->f->ip, 0, PTE2PA(*pte), file_off, n);
+      }
+      iunlock(vma->f->ip);
+      end_op();
+    }
+    uvmunmap(p->pagetable, va, 1, 1);
+  }
+}
+
+void
+vma_unmap_all(struct proc *p)
+{
+  for(int i = 0; i < NVMA; i++){
+    if(p->vmas[i].used){
+      vma_unmap_range(p, &p->vmas[i], p->vmas[i].addr, p->vmas[i].len);
+      fileclose(p->vmas[i].f);
+      p->vmas[i].used = 0;
+    }
+  }
+}
+
+int
+mmap_handler(uint64 va, uint64 scause)
+{
+  struct proc *p = myproc();
+  if(va >= MAXVA)
+    return -1;
+
+  struct vma *vma = 0;
+  for(int i = 0; i < NVMA; i++){
+    if(p->vmas[i].used && va >= p->vmas[i].addr && va < p->vmas[i].addr + p->vmas[i].len){
+      vma = &p->vmas[i];
+      break;
+    }
+  }
+  if(vma == 0)
+    return -1;
+
+  // Enforce page protection (scause 13 = load fault, 15 = store fault)
+  if(scause == 13 && !(vma->prot & PROT_READ))
+    return -1;
+  if(scause == 15 && !(vma->prot & PROT_WRITE))
+    return -1;
+
+  va = PGROUNDDOWN(va);
+  pte_t *pte = walk(p->pagetable, va, 0);
+  if(pte != 0 && (*pte & PTE_V))
+    return -1; // Already mapped (e.g., write to read-only page)
+
+  char *mem = kalloc();
+  if(mem == 0)
+    return -1;
+  memset(mem, 0, PGSIZE);
+
+  uint64 file_off = vma->offset + (va - vma->addr);
+  ilock(vma->f->ip);
+  readi(vma->f->ip, 0, (uint64)mem, file_off, PGSIZE);
+  iunlock(vma->f->ip);
+
+  int perm = PTE_U;
+  if(vma->prot & PROT_READ)  perm |= PTE_R;
+  if(vma->prot & PROT_WRITE) perm |= PTE_W;
+  if(vma->prot & PROT_EXEC)  perm |= PTE_X;
+
+  if(mappages(p->pagetable, va, PGSIZE, (uint64)mem, perm) != 0){
+    kfree(mem);
+    return -1;
+  }
+  return 0;
+}
+
+uint64
+sys_mmap(void)
+{
+  uint64 addr, len, offset;
+  int prot, flags;
+  struct file *f;
+
+  argaddr(0, &addr);
+  argaddr(1, &len);
+  argint(2, &prot);
+  argint(3, &flags);
+  if(argfd(4, 0, &f) < 0)
+    return -1;
+  argaddr(5, &offset);
+
+  if(addr != 0 || offset != 0 || len == 0)
+    return -1;
+  if(f->type != FD_INODE)
+    return -1;
+  if(flags != MAP_SHARED && flags != MAP_PRIVATE)
+    return -1;
+  if((prot & PROT_READ) && !f->readable)
+    return -1;
+  if((prot & PROT_WRITE) && (flags == MAP_SHARED) && !f->writable)
+    return -1;
+
+  struct proc *p = myproc();
+  struct vma *vma = 0;
+  uint64 top = TRAPFRAME;
+
+  for(int i = 0; i < NVMA; i++){
+    if(p->vmas[i].used){
+      if(p->vmas[i].addr < top)
+        top = p->vmas[i].addr;
+    } else if(vma == 0){
+      vma = &p->vmas[i];
+    }
+  }
+  if(vma == 0)
+    return -1;
+
+  uint64 mapped_len = PGROUNDUP(len);
+  if(top < mapped_len || (top - mapped_len) < PGROUNDUP(p->sz))
+    return -1;
+
+  vma->used = 1;
+  vma->addr = top - mapped_len;
+  vma->len = len;
+  vma->prot = prot;
+  vma->flags = flags;
+  vma->f = filedup(f);
+  vma->offset = offset;
+
+  return vma->addr;
+}
+
+uint64
+sys_munmap(void)
+{
+  uint64 addr, len;
+  argaddr(0, &addr);
+  argaddr(1, &len);
+
+  if(len == 0)
+    return 0;
+  if((addr % PGSIZE) != 0)
+    return -1;
+
+  struct proc *p = myproc();
+  struct vma *vma = 0;
+  for(int i = 0; i < NVMA; i++){
+    if(p->vmas[i].used && addr >= p->vmas[i].addr && addr < p->vmas[i].addr + PGROUNDUP(p->vmas[i].len)){
+      vma = &p->vmas[i];
+      break;
+    }
+  }
+  if(vma == 0)
+    return -1;
+
+  uint64 unmap_len = PGROUNDUP(len);
+  uint64 vma_end = vma->addr + PGROUNDUP(vma->len);
+
+  // Only allow unmapping from the start, from the end, or the whole region
+  if(addr != vma->addr && addr + unmap_len < vma_end)
+    return -1;
+
+  vma_unmap_range(p, vma, addr, len);
+
+  if(addr == vma->addr && addr + unmap_len >= vma_end){
+    fileclose(vma->f);
+    vma->used = 0;
+  } else if(addr == vma->addr){
+    vma->addr += unmap_len;
+    vma->offset += unmap_len;
+    vma->len = (unmap_len >= vma->len) ? 0 : (vma->len - unmap_len);
+  } else {
+    vma->len = addr - vma->addr;
+  }
+
   return 0;
 }

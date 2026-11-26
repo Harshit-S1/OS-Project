@@ -52,3 +52,5 @@ void free(void *);
 // task - 1
 int sigalarm(int ticks, void (*handler)());
 int sigreturn(void);
+
+int symlink(const char*, const char*);

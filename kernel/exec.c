@@ -129,6 +129,10 @@ kexec(char *path, char **argv)
       last = s + 1;
   safestrcpy(p->name, last, sizeof(p->name));
 
+  // exec replaces the whole address space: drop the old image's mmap regions
+  // (writes back MAP_SHARED) while p->pagetable is still the OLD page table.
+  vma_unmap_all(p);
+
   // Commit to the user image.
   oldpagetable = p->pagetable;
   p->pagetable = pagetable;

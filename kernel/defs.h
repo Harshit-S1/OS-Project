@@ -59,6 +59,7 @@ void            ireclaim(int);
 // kalloc.c
 void*           kalloc(void);
 void            kfree(void *);
+void            kref(void *);
 void            kinit(void);
 
 // log.c
@@ -188,3 +189,4 @@ void            virtio_disk_intr(void);
 
 int             mmap_handler(uint64 va, uint64 scause);
 void            vma_unmap_all(struct proc *p);
+int             vma_fork_pages(struct proc *p, struct proc *np);

@@ -360,9 +360,12 @@ copyout(pagetable_t pagetable, uint64 psz, uint64 dstva, char *src, uint64 len)
     }
 
     pte = walk(pagetable, va0, 0);
-    // forbid copyout over read-only user text pages.
-    if ((*pte & PTE_W) == 0)
-      return -1;
+    // forbid copyout over read-only user text pages, but let a clean
+    // MAP_SHARED mmap page become writable (first store = mark dirty).
+    if ((*pte & PTE_W) == 0) {
+      if (pagetable != myproc()->pagetable || mmap_handler(va0, 15) != 0)
+        return -1;
+    }
 
     n = PGSIZE - (dstva - va0);
     if (n > len)
@@ -460,8 +463,12 @@ vmfault(pagetable_t pagetable, uint64 psz, uint64 va, int read)
 {
   uint64 mem;
 
-  if (va >= psz)
+  if (va >= psz) {
+    // not lazy heap: maybe a lazily loaded mmap page (only for the running process)
+    if (pagetable == myproc()->pagetable && mmap_handler(va, read ? 13 : 15) == 0)
+      return walkaddr(pagetable, PGROUNDDOWN(va));
     return 0;
+  }
   va = PGROUNDDOWN(va);
   if (ismapped(pagetable, va)) {
     return 0;

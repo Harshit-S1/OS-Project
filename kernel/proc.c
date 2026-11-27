@@ -298,12 +298,18 @@ kfork(void)
     if (p->ofile[i])
       np->ofile[i] = filedup(p->ofile[i]);
 
-  for(i = 0; i < NVMA; i++){
-    if(p->vmas[i].used){
-      np->vmas[i] = p->vmas[i];
-      filedup(np->vmas[i].f);
-    }
+  for(i = 0; i < NVMA; i++)
+    np->vmas[i] = p->vmas[i];
+  if(vma_fork_pages(p, np) < 0){
+    for(i = 0; i < NVMA; i++)
+      np->vmas[i].used = 0;
+    freeproc(np);
+    release(&np->lock);
+    return -1;
   }
+  for(i = 0; i < NVMA; i++)
+    if(np->vmas[i].used)
+      filedup(np->vmas[i].f);
   np->cwd = idup(p->cwd);
 
   safestrcpy(np->name, p->name, sizeof(p->name));

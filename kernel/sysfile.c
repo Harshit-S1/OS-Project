@@ -590,7 +590,7 @@ vma_unmap_range(struct proc *p, struct vma *vma, uint64 start, uint64 len)
     if(pte == 0 || (*pte & PTE_V) == 0)
       continue;
 
-    if((vma->flags & MAP_SHARED) && (vma->prot & PROT_WRITE)){
+    if((vma->flags & MAP_SHARED) && (vma->prot & PROT_WRITE) && (*pte & PTE_SWD)){
       uint64 file_off = vma->offset + (va - vma->addr);
       uint64 n = PGSIZE;
       if(va + n > vma->addr + vma->len)
@@ -631,7 +631,8 @@ mmap_handler(uint64 va, uint64 scause)
 
   struct vma *vma = 0;
   for(int i = 0; i < NVMA; i++){
-    if(p->vmas[i].used && va >= p->vmas[i].addr && va < p->vmas[i].addr + p->vmas[i].len){
+    // whole pages belong to the mapping, not just [addr, addr+len)
+    if(p->vmas[i].used && va >= p->vmas[i].addr && va < p->vmas[i].addr + PGROUNDUP(p->vmas[i].len)){
       vma = &p->vmas[i];
       break;
     }
@@ -639,16 +640,25 @@ mmap_handler(uint64 va, uint64 scause)
   if(vma == 0)
     return -1;
 
-  // Enforce page protection (scause 13 = load fault, 15 = store fault)
-  if(scause == 13 && !(vma->prot & PROT_READ))
+  // RISC-V has no write-only PTEs, so PROT_WRITE implies readable.
+  int canread = vma->prot & (PROT_READ | PROT_WRITE);
+  if(scause == 13 && !canread)
     return -1;
   if(scause == 15 && !(vma->prot & PROT_WRITE))
     return -1;
 
   va = PGROUNDDOWN(va);
   pte_t *pte = walk(p->pagetable, va, 0);
-  if(pte != 0 && (*pte & PTE_V))
-    return -1; // Already mapped (e.g., write to read-only page)
+  if(pte != 0 && (*pte & PTE_V)){
+    // Resident page.  The only legitimate fault is the first store to a
+    // clean MAP_SHARED page: make it writable and remember it is dirty.
+    if(scause == 15 && (vma->prot & PROT_WRITE) && !(*pte & PTE_W)){
+      *pte |= PTE_W | PTE_SWD;
+      sfence_vma();
+      return 0;
+    }
+    return -1;
+  }
 
   char *mem = kalloc();
   if(mem == 0)
@@ -656,20 +666,72 @@ mmap_handler(uint64 va, uint64 scause)
   memset(mem, 0, PGSIZE);
 
   uint64 file_off = vma->offset + (va - vma->addr);
-  ilock(vma->f->ip);
-  readi(vma->f->ip, 0, (uint64)mem, file_off, PGSIZE);
-  iunlock(vma->f->ip);
+  struct inode *ip = vma->f->ip;
+  // copyin()/copyout() may call us while this process already holds the
+  // inode lock (e.g. write() from a mapping of the very same file).
+  int held = holdingsleep(&ip->lock);
+  if(!held)
+    ilock(ip);
+  readi(ip, 0, (uint64)mem, file_off, PGSIZE);
+  if(!held)
+    iunlock(ip);
 
   int perm = PTE_U;
-  if(vma->prot & PROT_READ)  perm |= PTE_R;
-  if(vma->prot & PROT_WRITE) perm |= PTE_W;
-  if(vma->prot & PROT_EXEC)  perm |= PTE_X;
+  if(canread)               perm |= PTE_R;
+  if(vma->prot & PROT_EXEC) perm |= PTE_X;
+  if(vma->prot & PROT_WRITE){
+    if(!(vma->flags & MAP_SHARED))
+      perm |= PTE_W;                 // private: no write-back needed
+    else if(scause == 15)
+      perm |= PTE_W | PTE_SWD;       // shared + store fault: page is dirty now
+    // shared + load fault: map read-only; first store traps and sets PTE_SWD
+  }
 
   if(mappages(p->pagetable, va, PGSIZE, (uint64)mem, perm) != 0){
     kfree(mem);
     return -1;
   }
   return 0;
+}
+
+// fork(): the child gets its own copy of every resident MAP_PRIVATE page and
+// shares (same physical page, reference counted) every resident MAP_SHARED page.
+int
+vma_fork_pages(struct proc *p, struct proc *np)
+{
+  for(int i = 0; i < NVMA; i++){
+    struct vma *vma = &p->vmas[i];
+    if(!vma->used)
+      continue;
+    for(uint64 va = vma->addr; va < vma->addr + PGROUNDUP(vma->len); va += PGSIZE){
+      pte_t *pte = walk(p->pagetable, va, 0);
+      if(pte == 0 || (*pte & PTE_V) == 0)
+        continue;
+      if(vma->flags & MAP_SHARED){
+        kref((void*)PTE2PA(*pte));
+        if(mappages(np->pagetable, va, PGSIZE, PTE2PA(*pte), PTE_FLAGS(*pte)) != 0){
+          kfree((void*)PTE2PA(*pte));
+          goto err;
+        }
+        continue;
+      }
+      char *mem = kalloc();
+      if(mem == 0)
+        goto err;
+      memmove(mem, (char*)PTE2PA(*pte), PGSIZE);
+      if(mappages(np->pagetable, va, PGSIZE, (uint64)mem, PTE_FLAGS(*pte)) != 0){
+        kfree(mem);
+        goto err;
+      }
+    }
+  }
+  return 0;
+
+err:
+  for(int i = 0; i < NVMA; i++)
+    if(p->vmas[i].used)
+      uvmunmap(np->pagetable, p->vmas[i].addr, PGROUNDUP(p->vmas[i].len) / PGSIZE, 1);
+  return -1;
 }
 
 uint64
@@ -687,8 +749,8 @@ sys_mmap(void)
     return -1;
   argaddr(5, &offset);
 
-  if(addr != 0 || offset != 0 || len == 0)
-    return -1;
+  if(addr != 0 || offset != 0 || len == 0 || len >= TRAPFRAME)
+    return -1;   // len >= TRAPFRAME: also stops PGROUNDUP() overflow
   if(f->type != FD_INODE)
     return -1;
   if(flags != MAP_SHARED && flags != MAP_PRIVATE)

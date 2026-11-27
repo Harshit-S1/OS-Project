@@ -37,8 +37,10 @@ trapinithart(void)
 uint64
 usertrap(void)
 {
+  // this means which device caused an interrupt, 0-> no device interrupt, 1-> some other device interrupt, 2-> timer interrupt
   int which_dev = 0;
 
+  // SPP is the Supervisor Previous Privilege bit in the sstatus register. It records the privilege mode from which the trap originated.
   if ((r_sstatus() & SSTATUS_SPP) != 0)
     panic("usertrap: not from user mode");
 
@@ -51,6 +53,7 @@ usertrap(void)
   // save user program counter.
   p->trapframe->epc = r_sepc();
 
+  // scause contains why CPU entered the kernel, 8 means ecall
   if (r_scause() == 8) {
     // system call
 
@@ -67,13 +70,14 @@ usertrap(void)
 
     syscall();
   } else if((which_dev = devintr()) != 0){
-    // ok
+    // not system call then check which device interrupt, devintr() handles it and returns the identifier
   } else if ((r_scause() == 15 || r_scause() == 13) &&
              (mmap_handler(r_stval(), r_scause()) == 0 ||
               vmfault(p->pagetable, p->sz, r_stval(),
                       (r_scause() == 13) ? 1 : 0) != 0)) {
-    
+    // 13 and 15 denote the load and store page faults, r_stval contains the faulting virtual address
   } else {
+    // debugging info and marking for termination
     printk("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
     printk("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());
     setkilled(p);
@@ -82,7 +86,6 @@ usertrap(void)
   if (killed(p))
     kexit(-1);
 
-  // give up the CPU if this is a timer interrupt.
   // give up the CPU if this is a timer interrupt.
   if(which_dev == 2) {
     if(p->alarm_interval > 0 && !p->alarm_active) {
@@ -94,9 +97,9 @@ usertrap(void)
         p->trapframe->epc = p->alarm_handler;
       }
     }
-    yield();
+    yield(); // as such no use for this, but xv6 uses to enable preemptive multi tasking
   }
-
+  // preparing for going back to user mode
   prepare_return();
 
   // the user page table to switch to, for trampoline.S
@@ -117,6 +120,7 @@ prepare_return(void)
   // we're about to switch the destination of traps from
   // kerneltrap() to usertrap(). because a trap from kernel
   // code to usertrap would be a disaster, turn off interrupts.
+  // disastrous in the sense that stvec would be set to uservec already but necessary registers haven't loaded
   intr_off();
 
   // send syscalls, interrupts, and exceptions to uservec in trampoline.S
@@ -136,7 +140,7 @@ prepare_return(void)
   // set S Previous Privilege mode to User.
   unsigned long x = r_sstatus();
   x &= ~SSTATUS_SPP; // clear SPP to 0 for user mode
-  x |= SSTATUS_SPIE; // enable interrupts in user mode
+  x |= SSTATUS_SPIE; // enable interrupts in user mode (SIE = SPIE when sret)
   w_sstatus(x);
 
   // set S Exception Program Counter to the saved user pc.

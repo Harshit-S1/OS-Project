@@ -18,6 +18,14 @@
 trampoline:
 .align 4
 .globl uservec
+
+#The RISC-V hardware automatically:
+#1. Changes the privilege mode from User (U) to Supervisor (S).
+#2. Saves the interrupted PC in sepc.
+#3. Records the reason for the trap in scause.
+#4. Transfers control to the address stored in stvec, which points to uservec.
+#However, there is an important detail:
+#The hardware does not automatically save all the general-purpose registers or switch to the kernel page table and kernel stack.
 uservec:    
 	#
         # trap.c sets stvec to point here, so
@@ -29,6 +37,8 @@ uservec:
         # save user a0 in sscratch so
         # a0 can be used to get at TRAPFRAME.
         csrw sscratch, a0
+
+        # trapframe is a struct for saving execution context like registers, pc when a trap occurs
 
         # each process has a separate p->trapframe memory area,
         # but it's mapped to the same virtual address
@@ -74,7 +84,7 @@ uservec:
         # initialize kernel stack pointer, from p->trapframe->kernel_sp
         ld sp, 8(a0)
 
-        # make tp hold the current hartid, from p->trapframe->kernel_hartid
+        # make tp hold the current hartid, from p->trapframe->kernel_hartid (hart is hardware thread on which a process runs)
         ld tp, 32(a0)
 
         # load the address of usertrap(), from p->trapframe->kernel_trap
@@ -149,4 +159,6 @@ userret:
         
         # return to user mode and user pc.
         # prepare_return() sets up sstatus and sepc.
+        # in usertrap we set SPP = 0 to return to user mode, SPIE = 1 to enable interrupts and we also set the sstatus
+        # would be updated correctly
         sret

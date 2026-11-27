@@ -155,6 +155,7 @@ UPROGS=\
 	$U/_bigfile\
 	$U/_symlinktest\
 	$U/_mmaptest\
+	$U/_alarmtest_ext\
 
 fs.img: mkfs/mkfs README $(UPROGS)
 	mkfs/mkfs fs.img README $(UPROGS)

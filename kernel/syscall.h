@@ -23,10 +23,10 @@
 #define SYS_sync   22
 
 // task - 1
-#define SYS_sigalarm  22
-#define SYS_sigreturn 23
+#define SYS_sigalarm  23
+#define SYS_sigreturn 24
 
-#define SYS_symlink   24
+#define SYS_symlink   26
 
-#define SYS_mmap      25
-#define SYS_munmap    26
+#define SYS_mmap      27
+#define SYS_munmap    28

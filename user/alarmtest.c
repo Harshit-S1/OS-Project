@@ -28,6 +28,7 @@ slow_handler(void)
   sigreturn();
 }
 
+// checks for proper activation and de-activation of the alarms
 void
 test1(void)
 {
@@ -53,6 +54,7 @@ test1(void)
   printf("test1 passed\n");
 }
 
+// checks for preservation of a0 during the calls
 void
 test2(void)
 {
@@ -90,6 +92,7 @@ test2(void)
   printf("test2 passed (%d alarms)\n", count);
 }
 
+// tests if one handler lasts more than one cycle then the program should not leave execution in between and reenter the handler
 void
 test3(void)
 {

@@ -111,7 +111,6 @@ sys_uptime(void)
   return xticks;
 }
 
-
 uint64
 sys_sigalarm(void)
 {
@@ -121,14 +120,13 @@ sys_sigalarm(void)
   argint(0, &interval);
   argaddr(1, &handler);
 
-  if(interval < 0)
+  if (interval < 0)
     return -1;
 
   struct proc *p = myproc();
   p->alarm_interval = interval;
-  p->alarm_handler = handler;
+  p->alarm_handler = (interval == 0) ? 0 : handler;
   p->alarm_ticks = 0;
-
   return 0;
 }
 
@@ -136,12 +134,15 @@ uint64
 sys_sigreturn(void)
 {
   struct proc *p = myproc();
-  if(!p->alarm_active)
+
+  if (!p->alarm_active)
     return -1;
 
-  *p->trapframe = p->alarm_tf;
-  p->alarm_active = 0;
+  // Restore only the user PC and 31 user registers (ra..t6).
+  // Leaves kernel_satp, kernel_sp, kernel_trap, and kernel_hartid untouched.
+  p->trapframe->epc = p->alarm_tf.epc;
+  memmove(&p->trapframe->ra, &p->alarm_tf.ra, 31 * sizeof(uint64));
 
-  // Return the restored a0 so syscall() does not overwrite it with 0.
+  p->alarm_active = 0;
   return p->trapframe->a0;
 }
